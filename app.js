@@ -30,6 +30,9 @@
   var state = {
     insts: [],
     instsAt: 0,
+    swaps: new Map(),
+    swapList: [],
+    swapsAt: 0,
     tickerMap: new Map(),
     tickersAt: 0,
     results: [],
@@ -39,7 +42,7 @@
     done: 0,
     startedAt: 0,
     windowMin: 0,
-    universe: 'crypto',
+    universe: 'swap',
     maxSymbols: 24,
     minVol: 0,
     manual: '',
@@ -180,18 +183,77 @@
     return state.insts;
   }
 
+  // USDT perpetual swaps, straight from OKX's own instrument list. The link
+  // between a spot pair and its perp is the perp's `uly` field (e.g. the swap
+  // DOGE-USDT-SWAP has uly "DOGE-USDT"), so nothing here is string guessing.
+  // `ctVal` is how much base currency one contract carries, which is what turns
+  // a swap's contract sizes into real notional.
+  async function loadSwaps(force) {
+    if (state.swapList.length && Date.now() - state.swapsAt < 6 * 3600 * 1000 && !force) return state.swaps;
+    try {
+      var cached = localStorage.getItem('okxls-swaps-v2');
+      if (cached && !force) {
+        var p = JSON.parse(cached);
+        if (p && p.t && Date.now() - p.t < 6 * 3600 * 1000 && p.list) {
+          state.swapList = p.list;
+          state.swaps = new Map(p.map);
+          state.swapsAt = p.t;
+          return state.swaps;
+        }
+      }
+    } catch (e) { /* private mode */ }
+
+    var rows = await api('/api/v5/public/instruments?instType=SWAP', B.instruments, 3600 * 1000);
+    var m = new Map(), list = [];
+    rows.forEach(function (r) {
+      if (r.state !== 'live' || r.settleCcy !== 'USDT' || !r.uly) return;
+      if (!m.has(r.uly)) m.set(r.uly, r.instId);
+      list.push({
+        instId: r.instId,
+        base: r.ctValCcy,
+        quote: 'USDT',
+        stock: false,
+        kind: 'swap',
+        mult: n(r.ctVal) || 1,
+        tickSz: n(r.tickSz)
+      });
+    });
+    state.swaps = m;
+    state.swapList = list;
+    state.swapsAt = Date.now();
+    try {
+      localStorage.setItem('okxls-swaps-v2', JSON.stringify({
+        t: state.swapsAt,
+        map: Array.from(m.entries()),
+        list: list
+      }));
+    } catch (e) {}
+    return m;
+  }
+
   async function loadTickers() {
     if (state.tickerMap.size && Date.now() - state.tickersAt < 10000) return state.tickerMap;
-    var rows = await api('/api/v5/market/tickers?instType=SPOT', B.tickers, 8000);
+    var both = await Promise.all([
+      api('/api/v5/market/tickers?instType=SPOT', B.tickers, 8000),
+      api('/api/v5/market/tickers?instType=SWAP', B.tickers, 8000)
+    ]);
     var m = new Map();
-    rows.forEach(function (r) { m.set(r.instId, r); });
+    both[0].forEach(function (r) { m.set(r.instId, r); });
+    both[1].forEach(function (r) { m.set(r.instId, r); });
     state.tickerMap = m;
     state.tickersAt = Date.now();
     return m;
   }
 
   // ------------------------------------------------------------- universe
-  function vol24(tk) { return tk ? n(tk.volCcy24h) : 0; }
+  // SPOT tickers report 24h volume in the quote currency, SWAP tickers in the
+  // base currency (contracts x ctVal), so a swap needs the price to compare.
+  function vol24q(inst, tk) {
+    if (!tk) return 0;
+    var v = n(tk.volCcy24h);
+    if (inst && inst.kind === 'swap') return v * (n(tk.last) || 0);
+    return v;
+  }
 
   // Stablecoin against stablecoin is not a pressure signal, it is a peg.
   var STABLES = ['USDC', 'USDT', 'DAI', 'TUSD', 'USDP', 'PYUSD', 'RLUSD', 'USDG', 'EURT', 'AEUR', 'EUR', 'BRZ'];
@@ -201,31 +263,39 @@
 
   function pickUniverse() {
     var t = state.tickerMap;
-    var list;
+    var stocks = state.insts.filter(function (i) { return i.stock && i.quote === 'USDT'; });
 
     if (state.universe === 'manual') {
-      var wanted = (state.manual || '').split(/[,\s]+/).filter(Boolean).map(function (s) {
-        s = s.trim().toUpperCase();
-        return s.indexOf('-') > 0 ? s : s + '-USDT';
+      var byId = new Map();
+      state.swapList.forEach(function (i) { byId.set(i.instId, i); });
+      state.insts.forEach(function (i) { byId.set(i.instId, i); });
+      var wanted = (state.manual || '').split(/[,\s]+/).filter(Boolean).map(function (x) {
+        x = x.trim().toUpperCase();
+        return x.indexOf('-') > 0 ? x : x + '-USDT-SWAP';
       });
-      var byId = new Map(state.insts.map(function (i) { return [i.instId, i]; }));
-      list = [];
-      wanted.forEach(function (id) { if (byId.has(id) && list.indexOf(byId.get(id)) < 0) list.push(byId.get(id)); });
-      list = list.filter(function (i) { return t.has(i.instId); });
-      return list.slice(0, state.maxSymbols);
+      var out = [];
+      wanted.forEach(function (id) {
+        var inst = byId.get(id) || byId.get(id.replace('-SWAP', ''));
+        if (inst && out.indexOf(inst) < 0 && t.has(inst.instId)) out.push(inst);
+      });
+      return out.slice(0, state.maxSymbols);
     }
 
-    list = state.insts.filter(function (i) {
+    var pool;
+    if (state.universe === 'stocks') pool = stocks;
+    else if (state.universe === 'all') pool = state.swapList.concat(stocks);
+    else pool = state.swapList;                       // 'swap' is the default
+
+    pool = pool.filter(function (i) {
       var tk = t.get(i.instId);
-      if (!tk || vol24(tk) <= 0) return false;
-      if (state.universe === 'stocks') return i.stock && i.quote === 'USDT';
-      if (state.universe === 'crypto') return !i.stock && i.quote === 'USDT' && !isPeg(i.base, i.quote);
-      return i.quote === 'USDT';
+      if (!tk || vol24q(i, tk) <= 0) return false;
+      if (i.kind === 'swap') return !isPeg(i.base, i.quote);
+      return true;
     });
 
-    if (state.minVol > 0) list = list.filter(function (i) { return vol24(t.get(i.instId)) >= state.minVol; });
-    list.sort(function (a, b) { return vol24(t.get(b.instId)) - vol24(t.get(a.instId)); });
-    return list.slice(0, state.maxSymbols);
+    if (state.minVol > 0) pool = pool.filter(function (i) { return vol24q(i, t.get(i.instId)) >= state.minVol; });
+    pool.sort(function (a, b) { return vol24q(b, t.get(b.instId)) - vol24q(a, t.get(a.instId)); });
+    return pool.slice(0, state.maxSymbols);
   }
 
   // ---------------------------------------------------------------- analysis
@@ -298,16 +368,17 @@
     var refPx = n(tk && tk.last) || (candles.length ? candles[candles.length - 1].c : 0);
     if (!refPx) throw new Error('مفيش سعر');
 
-    // taker flow, from real prints, oldest first
+    // taker flow, from real prints, oldest first. On a swap sz is in contracts,
+    // so ctVal turns it into base currency before it becomes notional.
+    var mult = inst.mult || 1;
     var printsAsc = trades.map(function (t) {
-      return { px: n(t.px), sz: n(t.sz), side: t.side, ts: n(t.ts) };
+      return { px: n(t.px), sz: n(t.sz), side: t.side, ts: n(t.ts), q: n(t.px) * n(t.sz) * mult };
     }).filter(function (t) { return t.px > 0 && t.ts > 0; })
       .sort(function (a, b) { return a.ts - b.ts; });
 
     var buyQ = 0, sellQ = 0;
     printsAsc.forEach(function (t) {
-      var q = t.px * t.sz;
-      if (t.side === 'buy') buyQ += q; else sellQ += q;
+      if (t.side === 'buy') buyQ += t.q; else sellQ += t.q;
     });
     var volQ = buyQ + sellQ;
     var deltaQ = buyQ - sellQ;
@@ -325,8 +396,9 @@
 
     // order book depth, top 20 levels
     var bidQ = 0, askQ = 0;
-    (book.bids || []).forEach(function (l) { bidQ += n(l[0]) * n(l[1]); });
-    (book.asks || []).forEach(function (l) { askQ += n(l[0]) * n(l[1]); });
+    var bkMult = inst.mult || 1;
+    (book.bids || []).forEach(function (l) { bidQ += n(l[0]) * n(l[1]) * bkMult; });
+    (book.asks || []).forEach(function (l) { askQ += n(l[0]) * n(l[1]) * bkMult; });
     var depthQ = bidQ + askQ;
     var imb = depthQ > 0 ? (bidQ - askQ) / depthQ : 0;
     var bestBid = book.bids && book.bids.length ? n(book.bids[0][0]) : 0;
@@ -336,7 +408,7 @@
     // largest recent prints
     var recent = printsAsc.slice(-200);
     var prints = recent.slice().reverse();
-    var top = recent.slice().sort(function (a, b) { return b.px * b.sz - a.px * a.sz; }).slice(0, 3);
+    var top = recent.slice().sort(function (a, b) { return b.q - a.q; }).slice(0, 3);
     var lastTradeAge = prints.length ? (now - prints[0].ts) / 1000 : Infinity;
 
     // ------------------------------------------------------------- scoring
@@ -354,13 +426,17 @@
     var alignFactor = aligned ? 1 : 0.6;
     var score = 100 * Math.pow(flowN, 0.6) * (0.35 + 0.65 * imbN) * alignFactor * divFactor * (0.45 + 0.55 * liqN);
 
+    var shortCover = spanMin > 0 && spanMin < 0.33;   // under ~20 seconds of tape
     var thin = volQ < 500 || (isFinite(lastTradeAge) && lastTradeAge > 900) || spanMin > 120;
-    if (thin) score *= 0.75;
+    if (thin || shortCover) score *= 0.75;
 
     return {
       instId: id,
       base: inst.base,
       stock: inst.stock,
+      swap: inst.kind === 'swap' ? inst.instId : (inst.swap || null),
+      kind: inst.kind || 'spot',
+      mult: inst.mult || 1,
       px: lastClose || refPx,
       pc: pc,
       dr: dr,
@@ -382,8 +458,9 @@
       lastTradeAge: lastTradeAge,
       buckets: buckets,
       coveredMin: covered,
+      shortCover: shortCover,
       thin: thin,
-      vol24: vol24(tk),
+      vol24: vol24q(inst, tk),
       refPx: refPx
     };
   }
@@ -434,8 +511,10 @@
       var insts = await loadInstruments(false);
       var tmap = await loadTickers();
       if (!insts.length) throw new Error('OKX رجّع قايمة أدوات فاضية');
+      try { await loadSwaps(false); } catch (e) { /* swaps are a label, not a blocker */ }
 
       var universe = pickUniverse();
+      universe.forEach(function (i) { i.swap = state.swaps.get(i.instId) || null; });
       if (!universe.length) {
         state.scanning = false;
         $('#scanBtn').disabled = false;
@@ -562,7 +641,7 @@
       r.prints.forEach(function (t) {
         var line = el('div');
         var left = el('span', t.side === 'buy' ? 'side-buy' : 'side-sell',
-          (t.side === 'buy' ? 'شراء ' : 'بيع ') + fmtNum(t.px * t.sz) + ' USDT');
+          (t.side === 'buy' ? 'شراء ' : 'بيع ') + fmtNum(t.q) + ' USDT');
         var right = el('span', null, fmtPx(t.px) + ' × ' + fmtNum(t.sz) + ' · قبل ' + fmtAge((Date.now() - t.ts) / 1000));
         line.appendChild(left); line.appendChild(right);
         p.appendChild(line);
@@ -571,6 +650,7 @@
     }
 
     if (r.thin) d.appendChild(el('div', 'note', 'بيانات ضعيفة: الصفقات قليلة أو قديمة أو التغطية طويلة، خد الأرقام كإشارة مش كحقيقة.'));
+    else if (r.shortCover) d.appendChild(el('div', 'note', 'التغطية قصيرة: آخر 500 صفقة هنا بتغطي ثواني بس لأن السوق سريع. ده تدفق لحظي، مش صورة على ربع ساعة.'));
     return d;
   }
 
@@ -597,8 +677,10 @@
     var sym = el('div', 'sym', r.instId);
     var chips = el('span', 'chips');
     chips.appendChild(el('span', 'chip ' + lab.cls, lab.t));
+    if (r.kind === 'swap') chips.appendChild(el('span', 'chip', 'سواب دائم'));
     if (r.stock) chips.appendChild(el('span', 'chip', 'سهم'));
     if (r.thin) chips.appendChild(el('span', 'chip warn', 'بيانات ضعيفة'));
+    else if (r.shortCover) chips.appendChild(el('span', 'chip warn', 'تغطية قصيرة'));
     if (r.opp) chips.appendChild(el('span', 'chip ' + (r.dr > 0 ? 'bull' : 'bear'), r.dr > 0 ? 'ضغط شراء' : 'ضغط بيع'));
     sym.appendChild(chips);
     top.appendChild(sym);
@@ -608,6 +690,23 @@
     sc.appendChild(el('span', null, 'سكور'));
     top.appendChild(sc);
     row.appendChild(top);
+
+    var swapLine = el('div', 'swap');
+    if (r.kind === 'swap') {
+      swapLine.style.display = 'none';
+    } else if (r.swap) {
+      swapLine.appendChild(el('span', 'chip', 'سواب'));
+      var b2 = document.createElement('bdi');
+      b2.textContent = r.swap;
+      swapLine.appendChild(b2);
+    } else {
+      swapLine.appendChild(el('span', 'chip warn', 'مفيش سواب'));
+      var b3 = document.createElement('bdi');
+      b3.textContent = 'سبوت فقط';
+      b3.style.color = 'var(--tx3)';
+      swapLine.appendChild(b3);
+    }
+    row.appendChild(swapLine);
 
     var mid = el('div', 'mid');
     mid.appendChild(el('span', 'px', fmtPx(r.px)));
@@ -638,7 +737,7 @@
     pr.appendChild(el('label', null, 'أكبر صفقة'));
     if (r.prints.length) {
       var p0 = r.prints[0];
-      pr.appendChild(el('b', p0.side === 'buy' ? 'buy' : 'sell', (p0.side === 'buy' ? 'شراء ' : 'بيع ') + fmtNum(p0.px * p0.sz)));
+      pr.appendChild(el('b', p0.side === 'buy' ? 'buy' : 'sell', (p0.side === 'buy' ? 'شراء ' : 'بيع ') + fmtNum(p0.q)));
       pr.appendChild(el('span', null, 'قبل ' + fmtAge((Date.now() - p0.ts) / 1000)));
     } else {
       pr.appendChild(el('b', null, '—'));
@@ -651,6 +750,60 @@
     return row;
   }
 
+  // ------------------------------------------------------------- copy list
+  function rankedOk() {
+    return state.results.filter(function (r) { return !r.error; })
+      .slice().sort(function (a, b) { return b.score - a.score; });
+  }
+
+  function syncCopyRow() {
+    $('#copyRow').style.display = rankedOk().length ? '' : 'none';
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (e) { /* fall back below */ }
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-1000px';
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      var ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch (e) { return false; }
+  }
+
+  var copyTimer = null;
+  async function copySymbols() {
+    var list = rankedOk().map(function (r) { return r.swap || r.instId; });
+    if (!list.length) return;
+    var btn = $('#copyBtn'), hint = $('#copyHint');
+    var text = list.join(',');
+    var ok = await copyText(text);
+    clearTimeout(copyTimer);
+    if (ok) {
+      btn.classList.add('done');
+      btn.textContent = '✓ اتنسخ ' + list.length + ' رمز';
+      hint.textContent = text.length > 64 ? text.slice(0, 64) + '…' : text;
+      copyTimer = setTimeout(function () {
+        btn.classList.remove('done');
+        btn.textContent = '⧉ انسخ الرموز';
+        hint.textContent = 'قايمة السواب بترتيب النتيجة — والسبوت للأدوات اللي ملهاش سواب';
+      }, 2400);
+    } else {
+      hint.textContent = 'المتصفح رفض النسخ. علّم على النص ده وانسخه بإيدك: ' + text.slice(0, 90);
+    }
+  }
+
   function render() {
     var box = $('#rows');
     var rows = state.results.slice();
@@ -659,6 +812,7 @@
       box.textContent = '';
       box.appendChild(el('div', 'empty', state.scanning ? 'بتمسح…' : 'مفيش نتايج لسه. اضغط «ابدأ السكان».'));
       renderSummary();
+      syncCopyRow();
       return;
     }
 
@@ -671,6 +825,7 @@
     ordered.forEach(function (r) { frag.appendChild(rowEl(r)); });
     box.appendChild(frag);
     renderSummary();
+    syncCopyRow();
   }
 
   // ------------------------------------------------------------------ theme
@@ -715,6 +870,7 @@
     $('#minVol').addEventListener('change', function (e) { state.minVol = Number(e.target.value); });
     $('#manualInput').addEventListener('input', function (e) { state.manual = e.target.value; });
 
+    $('#copyBtn').addEventListener('click', function () { copySymbols(); });
     $('#scanBtn').addEventListener('click', function () { scan(); });
     $('#stopBtn').addEventListener('click', function () { state.stop = true; setStatus('بوقف بعد اللي في إيده…', state.done / (state.total || 1)); });
   }
