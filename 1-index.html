@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>سكانر السيولة والضغط — OKX</title>
+<style>
+  :root[data-theme="dark"]{
+    --bg:#12161d; --bg2:#0d1117; --card:#1b212b; --card2:#232b37; --line:#2c3542;
+    --tx:#e8edf4; --tx2:#9aa7b8; --tx3:#6b7a8d;
+    --buy:#22c55e; --sell:#ef4444; --warn:#f59e0b; --acc:#5b9dff; --chip:#2a3442;
+  }
+  :root[data-theme="black"]{
+    --bg:#000000; --bg2:#000000; --card:#0b0b0c; --card2:#141416; --line:#232327;
+    --tx:#f2f2f4; --tx2:#9b9ba3; --tx3:#6d6d75;
+    --buy:#25d366; --sell:#ff4d4d; --warn:#ffb020; --acc:#4c9bff; --chip:#1a1a1d;
+  }
+  :root[data-theme="light"]{
+    --bg:#eef1f5; --bg2:#e6eaf0; --card:#ffffff; --card2:#f4f6f9; --line:#dbe1e9;
+    --tx:#111823; --tx2:#5a6779; --tx3:#8492a3;
+    --buy:#0f9d58; --sell:#d93025; --warn:#b26a00; --acc:#1a73e8; --chip:#eef2f7;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:var(--bg); color:var(--tx);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Tahoma,"Noto Naskh Arabic",Arial,sans-serif;
+    font-size:15px; line-height:1.5; -webkit-text-size-adjust:100%;
+    padding-bottom:32px;
+  }
+  a{color:var(--acc)}
+  .wrap{max-width:900px;margin:0 auto;padding:0 12px}
+
+  header{position:sticky;top:0;z-index:20;background:var(--bg2);border-bottom:1px solid var(--line)}
+  .hd{display:flex;align-items:center;gap:10px;padding:10px 0 8px}
+  .hd h1{font-size:16px;margin:0;font-weight:700;flex:1;min-width:0}
+  .hd h1 small{display:block;font-size:11px;font-weight:400;color:var(--tx2);margin-top:2px}
+  .themes{display:flex;gap:4px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:3px}
+  .themes button{
+    border:0;background:transparent;color:var(--tx2);font:inherit;font-size:11px;
+    padding:5px 8px;border-radius:7px;cursor:pointer;display:flex;align-items:center;gap:4px
+  }
+  .themes button[aria-pressed="true"]{background:var(--card2);color:var(--tx);box-shadow:inset 0 0 0 1px var(--line)}
+  .sw{width:10px;height:10px;border-radius:3px;border:1px solid var(--line);display:inline-block}
+  .sw.black{background:#000}
+  .sw.dark{background:#1b212b}
+  .sw.light{background:#fff}
+
+  .controls{padding:10px 0 4px;display:flex;flex-direction:column;gap:8px}
+  .ctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .ctl > label{font-size:12px;color:var(--tx2);min-width:74px}
+  .seg{display:flex;gap:4px;flex-wrap:wrap}
+  .seg button{
+    border:1px solid var(--line);background:var(--card);color:var(--tx2);font:inherit;font-size:12.5px;
+    padding:6px 10px;border-radius:9px;cursor:pointer
+  }
+  .seg button[aria-pressed="true"]{background:var(--acc);border-color:var(--acc);color:#fff}
+  select,input[type=text]{
+    background:var(--card);color:var(--tx);border:1px solid var(--line);border-radius:9px;
+    padding:7px 9px;font:inherit;font-size:13px
+  }
+  input[type=text]{flex:1;min-width:150px}
+  .go{display:flex;gap:8px;align-items:center;margin-top:2px}
+  .go button.primary{
+    background:var(--acc);color:#fff;border:0;border-radius:10px;padding:10px 16px;
+    font:inherit;font-weight:700;font-size:14px;cursor:pointer;flex:0 0 auto
+  }
+  .go button.primary:disabled{opacity:.55;cursor:default}
+  .go button.ghost{
+    background:transparent;color:var(--tx2);border:1px solid var(--line);border-radius:10px;
+    padding:10px 12px;font:inherit;font-size:13px;cursor:pointer
+  }
+  .status{font-size:12px;color:var(--tx2);flex:1;min-width:0}
+  .bar{height:3px;background:var(--line);border-radius:3px;overflow:hidden;margin-top:6px}
+  .bar > i{display:block;height:100%;width:0;background:var(--acc);transition:width .2s}
+
+  .summary{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0 6px;font-size:12px;color:var(--tx2)}
+  .summary b{color:var(--tx)}
+
+  .row{
+    background:var(--card);border:1px solid var(--line);border-radius:14px;padding:11px 12px;
+    margin:9px 0;cursor:pointer;position:relative;overflow:hidden
+  }
+  .row.err{opacity:.75}
+  .row .top{display:flex;align-items:flex-start;gap:8px}
+  .sym{font-weight:700;font-size:14.5px;letter-spacing:.2px;direction:ltr;text-align:right;flex:1;min-width:0}
+  .sym .chips{display:inline-flex;gap:4px;margin-inline-start:6px;vertical-align:middle;flex-wrap:wrap}
+  .chip{font-size:10.5px;font-weight:600;padding:2px 6px;border-radius:6px;background:var(--chip);color:var(--tx2)}
+  .chip.bull{background:rgba(34,197,94,.14);color:var(--buy)}
+  .chip.bear{background:rgba(239,68,68,.14);color:var(--sell)}
+  .chip.flat{background:var(--chip);color:var(--tx2)}
+  .chip.warn{background:rgba(245,158,11,.15);color:var(--warn)}
+  .score{
+    flex:0 0 auto;text-align:center;min-width:46px;border-radius:10px;padding:3px 6px;
+    background:var(--card2);border:1px solid var(--line)
+  }
+  .score b{display:block;font-size:16px;line-height:1.1}
+  .score span{font-size:9.5px;color:var(--tx3)}
+
+  .mid{display:flex;align-items:baseline;gap:8px;margin-top:5px;flex-wrap:wrap;font-size:13px}
+  .px{font-variant-numeric:tabular-nums;direction:ltr;font-weight:600}
+  .chg{font-variant-numeric:tabular-nums;direction:ltr;font-weight:600}
+  .chg.up{color:var(--buy)} .chg.down{color:var(--sell)} .chg.flat{color:var(--tx2)}
+  .meta{color:var(--tx3);font-size:11.5px}
+
+  .metrics{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:9px}
+  .m{background:var(--card2);border-radius:10px;padding:7px 8px;min-width:0}
+  .m label{display:block;font-size:10.5px;color:var(--tx3);margin-bottom:2px}
+  .m b{font-size:13.5px;font-variant-numeric:tabular-nums;direction:ltr;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .m b.buy{color:var(--buy)} .m b.sell{color:var(--sell)}
+  .m span{font-size:10.5px;color:var(--tx2);display:block;margin-top:1px}
+  .dbar{height:6px;border-radius:4px;background:var(--sell);overflow:hidden;margin-top:5px;position:relative}
+  .dbar > i{display:block;height:100%;background:var(--buy);width:50%}
+
+  .detail{display:none;margin-top:11px;border-top:1px solid var(--line);padding-top:10px}
+  .row.open .detail{display:block}
+  .detail h4{margin:0 0 6px;font-size:12px;color:var(--tx2);font-weight:600}
+  .buckets{display:flex;gap:3px;align-items:flex-end;height:64px;direction:ltr;margin-bottom:10px}
+  .buckets .b{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:2px;height:100%}
+  .buckets .b i{display:block;width:100%;border-radius:2px}
+  .buckets .b i.buy{background:var(--buy)} .buckets .b i.sell{background:var(--sell)}
+  .buckets .b em{font-size:8px;color:var(--tx3);font-style:normal}
+  .kv{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;font-size:12px}
+  .kv div{display:flex;justify-content:space-between;gap:8px;border-bottom:1px dashed var(--line);padding-bottom:3px}
+  .kv span{color:var(--tx2)} .kv b{font-variant-numeric:tabular-nums;direction:ltr}
+  .prints{margin-top:8px;font-size:12px}
+  .prints div{display:flex;justify-content:space-between;gap:8px;padding:3px 0;border-bottom:1px dashed var(--line)}
+  .prints .side-buy{color:var(--buy)} .prints .side-sell{color:var(--sell)}
+  .note{font-size:11px;color:var(--tx3);margin-top:8px}
+
+  details.help{margin-top:16px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+  details.help summary{cursor:pointer;font-weight:600;font-size:13px}
+  details.help p,details.help li{font-size:12.5px;color:var(--tx2);line-height:1.65}
+  details.help b{color:var(--tx)}
+  footer{color:var(--tx3);font-size:11px;text-align:center;margin-top:18px;line-height:1.7}
+  footer a{color:var(--tx2)}
+  .empty{text-align:center;color:var(--tx2);padding:28px 10px;font-size:13px}
+  @media (max-width:420px){
+    .metrics{grid-template-columns:1fr 1fr}
+    .m:last-child{grid-column:1 / -1}
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap hd">
+    <h1>سكانر السيولة والضغط
+      <small>بيانات OKX العامة — من غير مفاتيح ولا تسجيل دخول</small>
+    </h1>
+    <div class="themes" role="group" aria-label="الثيم">
+      <button data-theme="black" aria-pressed="false" title="أسود"><i class="sw black"></i>أسود</button>
+      <button data-theme="dark" aria-pressed="true" title="رمادي"><i class="sw dark"></i>رمادي</button>
+      <button data-theme="light" aria-pressed="false" title="أبيض"><i class="sw light"></i>أبيض</button>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+  <section class="controls">
+    <div class="ctl">
+      <label>الأدوات</label>
+      <div class="seg" id="universe">
+        <button data-v="stocks" aria-pressed="false">أسهم OKX</button>
+        <button data-v="crypto" aria-pressed="true">كريبتو USDT</button>
+        <button data-v="all" aria-pressed="false">الاتنين</button>
+        <button data-v="manual" aria-pressed="false">قائمتي</button>
+      </div>
+    </div>
+
+    <div class="ctl" id="manualRow" style="display:none">
+      <label>قائمتي</label>
+      <input type="text" id="manualInput" placeholder="مثال: BTC-USDT, XAAPL-USDT, SOL-USDT" autocomplete="off" spellcheck="false">
+    </div>
+
+    <div class="ctl">
+      <label>النافذة</label>
+      <div class="seg" id="window">
+        <button data-v="0" aria-pressed="true">أحدث 500 صفقة</button>
+        <button data-v="15" aria-pressed="false">15 د</button>
+        <button data-v="30" aria-pressed="false">30 د</button>
+        <button data-v="60" aria-pressed="false">60 د</button>
+      </div>
+      <label style="min-width:auto;margin-inline-start:6px">عدد</label>
+      <select id="maxSymbols">
+        <option value="12">12</option>
+        <option value="24" selected>24</option>
+        <option value="40">40</option>
+      </select>
+      <label style="min-width:auto;margin-inline-start:6px">أقل حجم 24س</label>
+      <select id="minVol">
+        <option value="0">بدون</option>
+        <option value="50000">50K</option>
+        <option value="250000">250K</option>
+        <option value="1000000">1M</option>
+      </select>
+    </div>
+
+    <div class="go">
+      <button class="primary" id="scanBtn">ابدأ السكان</button>
+      <button class="ghost" id="stopBtn" style="display:none">إيقاف</button>
+      <div class="status" id="status">جاهز. اضغط ابدأ السكان.</div>
+    </div>
+    <div class="bar"><i id="progress"></i></div>
+  </section>
+
+  <section class="summary" id="summary"></section>
+  <section id="rows"><div class="empty">مفيش نتايج لسه. اضغط «ابدأ السكان».</div></section>
+
+  <details class="help">
+    <summary>إزاي تقرا الصف؟ (اضغط)</summary>
+    <div>
+      <p><b>الرقم الكبير (سكور):</b> ترتيب من 0 لـ 100 بيجمع تلات حاجات: قوة تدفق التيكر، اتجاه العمق في الأوردر بوك، وحجم التداول. مبيتحسبش من مؤشر واحد.</p>
+      <p><b>تدفق (CVD):</b> مجموع قيمة صفقات الشراء ناقص البيع من الصفقات الحقيقية اللي رجعت من OKX (آخر 500 صفقة، أو أكتر لو اخترت نافذة دقايق). النسبة اللي تحته هي الفرق مقسوم على إجمالي الفوليوم — يعني 20% معناها إن 60% من التداول شراء و40% بيع.</p>
+      <p><b>العمق:</b> قيمة الطلبات مقابل العروض في أول 20 مستوى في الأوردر بوك. لو الشريط أخضر أكتر، الحيطة تحت أكبر.</p>
+      <p><b>أكبر صفقة:</b> أكبر تنفيذ حصل في آخر الصفقات اللي رجعت من السيرفر، بنوعه (شراء/بيع) وعمره بالدقايق.</p>
+      <p><b>تغطية:</b> إجمالي الوقت اللي الصفقات بتحكيه. BTC مثلاً آخر 500 صفقة بتغطي دقيقتين، وأسهم رقيقة بتغطي ساعات. كل ما التغطية تبقى أطول، الإشارة أهدى.</p>
+      <p><b>الوسم:</b> «تجميع» = السعر نازل والتدفق شراء (حد بيشتري وهو بينزل). «تصريف» = السعر طالع والتدفق بيع. «ضغط شراء/بيع» = التدفق مع اتجاه السعر، من غير تعارض. والوسمين الأولانيين مش بيتحسبوا غير لما السعر يتحرك حركة معتبرة، مش 0.05%.</p>
+      <p><b>خلي بالك:</b> تدفق التيكر محسوب من صفقات حصلت فعلاً، لكن الأوردر بوك بيتلعب فيه (أوامر تتحط وتتسحب) فخليه تأكيد مش أساس. وأسهم OKX المتوكنة سيولتها رقيقة وخصوصاً بره ساعات السوق الأمريكي — لو ظهر «سيولة ضعيفة» خد الأرقام كإشارة مش كحقيقة.</p>
+    </div>
+  </details>
+
+  <footer>
+    المصدر: OKX Public REST API (<span dir="ltr">market/tickers, market/candles, market/books, market/trades, market/history-trades, public/instruments</span>).
+    الصفحة بتقرا من المتصفح مباشرة، من غير سيرفر ولا مفاتيح. الأرقام لحظية ومش توصية.
+  </footer>
+</div>
+
+<script src="./app.js"></script>
+</body>
+</html>
