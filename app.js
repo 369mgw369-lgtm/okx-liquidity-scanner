@@ -31,6 +31,7 @@
     insts: [],
     instsAt: 0,
     swaps: new Map(),
+    swapByBase: new Map(),
     swapList: [],
     swapsAt: 0,
     tickerMap: new Map(),
@@ -191,12 +192,13 @@
   async function loadSwaps(force) {
     if (state.swapList.length && Date.now() - state.swapsAt < 6 * 3600 * 1000 && !force) return state.swaps;
     try {
-      var cached = localStorage.getItem('okxls-swaps-v2');
+      var cached = localStorage.getItem('okxls-swaps-v3');
       if (cached && !force) {
         var p = JSON.parse(cached);
         if (p && p.t && Date.now() - p.t < 6 * 3600 * 1000 && p.list) {
           state.swapList = p.list;
           state.swaps = new Map(p.map);
+          state.swapByBase = new Map(p.byBase || []);
           state.swapsAt = p.t;
           return state.swaps;
         }
@@ -204,10 +206,11 @@
     } catch (e) { /* private mode */ }
 
     var rows = await api('/api/v5/public/instruments?instType=SWAP', B.instruments, 3600 * 1000);
-    var m = new Map(), list = [];
+    var m = new Map(), byBase = new Map(), list = [];
     rows.forEach(function (r) {
       if (r.state !== 'live' || r.settleCcy !== 'USDT' || !r.uly) return;
       if (!m.has(r.uly)) m.set(r.uly, r.instId);
+      if (r.ctValCcy && !byBase.has(r.ctValCcy)) byBase.set(r.ctValCcy, r.instId);
       list.push({
         instId: r.instId,
         base: r.ctValCcy,
@@ -219,12 +222,14 @@
       });
     });
     state.swaps = m;
+    state.swapByBase = byBase;
     state.swapList = list;
     state.swapsAt = Date.now();
     try {
-      localStorage.setItem('okxls-swaps-v2', JSON.stringify({
+      localStorage.setItem('okxls-swaps-v3', JSON.stringify({
         t: state.swapsAt,
         map: Array.from(m.entries()),
+        byBase: Array.from(byBase.entries()),
         list: list
       }));
     } catch (e) {}
@@ -296,6 +301,21 @@
     if (state.minVol > 0) pool = pool.filter(function (i) { return vol24q(i, t.get(i.instId)) >= state.minVol; });
     pool.sort(function (a, b) { return vol24q(b, t.get(b.instId)) - vol24q(a, t.get(a.instId)); });
     return pool.slice(0, state.maxSymbols);
+  }
+
+  // A spot pair's perp is its own `uly` link. Tokenized stocks are the one
+  // case OKX does not link: the spot XNVDA-USDT has no swap of its own, but the
+  // exchange lists NVDA-USDT-SWAP separately. So for an X-prefixed stock token
+  // we drop the X and look for a live swap with that exact ticker; if there is
+  // none the row stays spot rather than pointing at a contract that is not listed.
+  function resolveSwap(inst) {
+    if (inst.kind === 'swap') return inst.instId;
+    var direct = state.swaps.get(inst.instId);
+    if (direct) return direct;
+    if (inst.stock && inst.base && inst.base.charAt(0) === 'X') {
+      return state.swapByBase.get(inst.base.slice(1)) || null;
+    }
+    return null;
   }
 
   // ---------------------------------------------------------------- analysis
@@ -514,7 +534,7 @@
       try { await loadSwaps(false); } catch (e) { /* swaps are a label, not a blocker */ }
 
       var universe = pickUniverse();
-      universe.forEach(function (i) { i.swap = state.swaps.get(i.instId) || null; });
+      universe.forEach(function (i) { i.swap = resolveSwap(i); });
       if (!universe.length) {
         state.scanning = false;
         $('#scanBtn').disabled = false;
