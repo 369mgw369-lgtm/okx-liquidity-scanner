@@ -44,6 +44,7 @@
     startedAt: 0,
     windowMin: 0,
     universe: 'swap',
+    mode: 'liq',
     maxSymbols: 24,
     minVol: 0,
     manual: '',
@@ -825,6 +826,7 @@
   }
 
   function render() {
+    if (state.mode === 'sq9') { renderSq9(); return; }
     var box = $('#rows');
     var rows = state.results.slice();
 
@@ -846,6 +848,466 @@
     box.appendChild(frag);
     renderSummary();
     syncCopyRow();
+  }
+
+  // ------------------------------------------------------------- SQ9 mode
+  // Square of 9, ported line for line from the chart app's squareOf9()
+  // (gann.js). Same scale rule, same floor on delta/2, same extra 0 degree
+  // line at the lowest cycle, same tags. sq9test.mjs checks it against the
+  // spec's vectors, so a change here that breaks those numbers is a bug.
+  var SQ9_GROUPS = {
+    cardinal: [90, 180, 270, 360],
+    diagonal: [45, 135, 225, 315],
+    minor: [22.5, 67.5, 112.5, 157.5, 202.5, 247.5, 292.5, 337.5]
+  };
+
+  function autoScale(price) { return Math.pow(10, Math.round(2.2 - Math.log10(price))); }
+
+  function squareOf9(opt) {
+    var pivot = opt.pivot, close = opt.close;
+    var levels = [];
+    if (!(pivot > 0) || !(close > 0)) return { levels: levels, cycle: 0, scale: null };
+    var S = opt.scale > 0 ? opt.scale : autoScale(pivot);
+    var groups = opt.groups || ['cardinal', 'diagonal'];
+    var extraAbove = opt.extraAbove == null ? 1 : opt.extraAbove;
+    var extraBelow = opt.extraBelow == null ? 1 : opt.extraBelow;
+    var isDown = opt.direction === 'down';
+    var sp = Math.sqrt(pivot * S), sc = Math.sqrt(close * S);
+    var delta = isDown ? sp - sc : sc - sp;
+    var cycle = Math.floor(delta / 2);
+    levels.push({ price: pivot, tag: 'Pivot (0/360)', group: 'cardinal' });
+    var low = cycle - (isDown ? extraAbove : extraBelow);
+    var high = cycle + (isDown ? extraBelow : extraAbove);
+    for (var k = low; k <= high; k++) {
+      for (var gi = 0; gi < groups.length; gi++) {
+        var key = groups[gi];
+        var angles = (key === 'cardinal' && k === low && k > 0) ? [0].concat(SQ9_GROUPS[key]) : SQ9_GROUPS[key];
+        for (var ai = 0; ai < angles.length; ai++) {
+          var a = angles[ai];
+          var root = isDown ? sp - (2 * k + a / 180) : sp + (2 * k + a / 180);
+          if (root <= 0) continue;
+          levels.push({
+            price: (root * root) / S,
+            tag: a === 0 ? '360 | cycle ' + k : (a + ' | cycle ' + (k + 1)),
+            group: key
+          });
+        }
+      }
+    }
+    levels.sort(function (x, y) { return y.price - x.price; });
+    return { levels: levels, cycle: cycle + 1, scale: S };
+  }
+
+  // ------------------------------------------------------- SQ9 pivots/state
+  // His anchors live in a TradingView Pine table, one line per symbol:
+  //   SYMBOL,ANCHOR            SYMBOL,ANCHOR,up
+  //   SYMBOL,ANCHOR,up,SCALE   SYMBOL,ANCHOR,down
+  // That table is pasted verbatim, parsed here, and stored as pasted. Nothing
+  // refreshes it: the anchors are his and some are a year old.
+  var SQ9_TABLE_KEY = 'okxls-sq9-table-v1';
+  var SQ9_STATE_KEY = 'okxls-sq9-state-v1';
+  var SQ9_CFG_KEY = 'okxls-sq9-cfg-v1';
+
+  function readJson(key, fb) {
+    try { var r = localStorage.getItem(key); return r ? JSON.parse(r) : fb; } catch (e) { return fb; }
+  }
+  function writeJson(key, v) {
+    try { localStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* private mode */ }
+  }
+
+  state.sq9 = [];
+  state.sq9Table = readJson(SQ9_TABLE_KEY, '') || '';
+  state.sq9State = readJson(SQ9_STATE_KEY, {}) || {};
+  var sq9cfg = readJson(SQ9_CFG_KEY, {}) || {};
+  state.sq9Bar = sq9cfg.bar || '5m';
+  state.sq9Scale = Number(sq9cfg.scale) > 0 ? Number(sq9cfg.scale) : 1;
+
+  function sq9SaveCfg() { writeJson(SQ9_CFG_KEY, { bar: state.sq9Bar, scale: state.sq9Scale }); }
+
+  function sq9Status(txt, frac) {
+    var s = $('#sq9Status');
+    if (s) s.textContent = txt;
+    if (typeof frac === 'number') { var p = $('#sq9Progress'); if (p) p.style.width = Math.round(frac * 100) + '%'; }
+  }
+
+  // One line -> one entry. Bad lines are reported, never dropped in silence.
+  function parseSq9Table(text) {
+    var out = [];
+    String(text == null ? '' : text).split(/\r?\n/).forEach(function (raw, i) {
+      var line = raw.trim();
+      if (!line || line.charAt(0) === '#' || line.indexOf('//') === 0) return;
+      var p = line.split(',').map(function (s) { return s.trim(); });
+      if (p.length < 2 || !p[0] || !(Number(p[1]) > 0)) {
+        out.push({ line: i + 1, raw: line, bad: 'السطر مش مفهوم' });
+        return;
+      }
+      var dir = null, scale = null;
+      for (var j = 2; j < p.length; j++) {
+        var v = (p[j] || '').toLowerCase();
+        if (!v) continue;
+        if (v === 'up' || v === 'long') dir = 'up';
+        else if (v === 'down' || v === 'short') dir = 'down';
+        else if (Number(v) > 0) scale = Number(v);
+      }
+      out.push({ line: i + 1, raw: line, sym: p[0], anchor: Number(p[1]), dir: dir, scale: scale });
+    });
+    return out;
+  }
+
+  // TradingView names (btcusdtswap) are not OKX instrument ids. Build the
+  // likely ids from the suffix, then require one to exist in OKX's own lists.
+  function tvCandidates(sym) {
+    var raw = String(sym || '').trim().toUpperCase().replace(/\.P$/, '');
+    var s = raw.replace(/[^A-Z0-9]/g, '');
+    var out = [], m;
+    if ((m = s.match(/^(.*?)(USDTPERP|USDTPERPETUAL)$/))) out.push(m[1] + '-USDT-SWAP');
+    if ((m = s.match(/^(.*?)USDTSWAP$/))) out.push(m[1] + '-USDT-SWAP');
+    if ((m = s.match(/^(.*?)USDT$/))) { out.push(m[1] + '-USDT'); out.push(m[1] + '-USDT-SWAP'); }
+    if ((m = s.match(/^(.*?)PERP$/))) out.push(m[1] + '-USDT-SWAP');
+    out.push(raw, s);
+    return out;
+  }
+
+  function sq9Inst(id) {
+    var byId = new Map();
+    state.insts.forEach(function (i) { byId.set(i.instId, i); });
+    state.swapList.forEach(function (i) { byId.set(i.instId, i); });
+    var hit = byId.get(id);
+    if (hit) return hit;
+    if (/-USDT-SWAP$/.test(id)) return byId.get(id.replace(/-SWAP$/, '')) || null;
+    return null;
+  }
+
+  function mapSq9Symbol(sym) {
+    var c = tvCandidates(sym);
+    for (var i = 0; i < c.length; i++) {
+      var inst = sq9Inst(c[i]);
+      if (inst) return inst;
+    }
+    return null;
+  }
+
+  // One row of the SQ9 scan: where the close sits on the ladder, and whether
+  // it moved into a new cycle since the previous scan of the same symbol and
+  // interval. The previous cycle number is stored per symbol+interval, so a
+  // new cycle means "different from last time", not "first level in the list".
+  function sq9Compute(inst, pivot, close, entry) {
+    entry = entry || {};
+    var S = entry.scale > 0 ? entry.scale : (state.sq9Scale > 0 ? state.sq9Scale : autoScale(pivot));
+    var sp = Math.sqrt(pivot * S), sc = Math.sqrt(close * S);
+    var autoDir = close >= pivot ? 'up' : 'down';
+    var dir = entry.dir || autoDir;
+    var up = dir === 'up';
+    var delta = up ? sc - sp : sp - sc;
+    var k = Math.floor(delta / 2);
+    var lad = squareOf9({ pivot: pivot, close: close, scale: S, direction: dir, groups: ['cardinal', 'diagonal'] });
+    var key = inst.instId + '|' + state.sq9Bar;
+    var prev = state.sq9State[key];
+    var changed = !!(prev && isFinite(prev.k) && prev.k !== k);
+
+    var travel;
+    if (changed) travel = (k > prev.k) === up ? 'up' : 'down';
+    else if (prev && isFinite(prev.px) && prev.px !== close) travel = close > prev.px ? 'up' : 'down';
+    else travel = dir;
+
+    function boundary(idx) {
+      var root = up ? sp + 2 * idx : sp - 2 * idx;
+      return root > 0 ? (root * root) / S : null;
+    }
+
+    var crossedPx = null, crossedTag = null;
+    if (changed) {
+      var ci = Math.max(k, prev.k);
+      crossedPx = boundary(ci);
+      crossedTag = '360 | cycle ' + ci;
+    }
+
+    // next 360 line in the direction price is travelling; below cycle 0 the
+    // next line is the pivot itself.
+    var step = (travel === 'up') === up ? 1 : -1;
+    var ni = k + step;
+    var nextPx, nextTag;
+    if (ni < 0) { nextPx = pivot; nextTag = 'Pivot (0/360)'; }
+    else {
+      nextPx = boundary(ni);
+      nextTag = nextPx == null ? 'مفيش مستوى في الاتجاه ده' : '360 | cycle ' + ni;
+    }
+    var dist = nextPx ? ((nextPx - close) / close) * 100 : null;
+
+    state.sq9State[key] = { k: k, px: close, at: Date.now(), dir: dir };
+    writeJson(SQ9_STATE_KEY, state.sq9State);
+
+    return {
+      instId: inst.instId,
+      kind: inst.kind || 'spot',
+      stock: !!inst.stock,
+      close: close, pivot: pivot, scale: S,
+      cycle: lad.cycle, k: k, dir: dir,
+      opposite: !!entry.dir && entry.dir !== autoDir,
+      changed: changed, travel: travel,
+      crossedPx: crossedPx, crossedTag: crossedTag,
+      nextPx: nextPx, nextTag: nextTag, dist: dist,
+      vsPivot: ((close - pivot) / pivot) * 100,
+      levels: lad.levels
+    };
+  }
+
+  function sq9Entries() {
+    return parseSq9Table(state.sq9Table);
+  }
+
+  async function scanSq9() {
+    if (state.scanning) return;
+    var entries = sq9Entries().filter(function (e) { return e.sym && !e.bad; });
+    if (!entries.length) {
+      sq9Status('الجدول فاضي. الزق جدول البيفوتس الأول واحفظه.', 0);
+      return;
+    }
+
+    state.scanning = true;
+    state.stop = false;
+    state.sq9 = [];
+    state.requests = 0;
+    state.errors = 0;
+    state.startedAt = Date.now();
+    $('#sq9ScanBtn').disabled = true;
+    sq9Status('بجيب قايمة الأدوات…', 0);
+    render();
+
+    try {
+      await loadInstruments(false);
+      try { await loadSwaps(false); } catch (e) { /* only used to resolve names */ }
+      var done = 0;
+      await pool(entries, 4, async function (e) {
+        var inst = mapSq9Symbol(e.sym);
+        if (!inst) {
+          state.sq9.push({ sym: e.sym, pivot: e.anchor, unmatched: true, error: true, msg: 'مش موجود على OKX' });
+        } else {
+          try {
+            var rows = await api('/api/v5/market/candles?instId=' + encodeURIComponent(inst.instId) +
+              '&bar=' + encodeURIComponent(state.sq9Bar) + '&limit=2', B.candles, 4000);
+            var close = rows && rows.length ? n(rows[0][4]) : 0;
+            if (!(close > 0)) throw new Error('مفيش شمعة للفريم ده');
+            state.sq9.push(Object.assign({ sym: e.sym }, sq9Compute(inst, e.anchor, close, e)));
+          } catch (err) {
+            state.errors++;
+            state.sq9.push({ sym: e.sym, pivot: e.anchor, error: true, msg: (err && err.message) || 'فشل' });
+          }
+        }
+        done++;
+        sq9Status('بتمسح ' + done + ' من ' + entries.length + '…', done / entries.length);
+        scheduleRender();
+      });
+
+      render();
+      var secs = ((Date.now() - state.startedAt) / 1000).toFixed(1);
+      var ok = state.sq9.filter(function (r) { return !r.error; });
+      var fl = ok.filter(function (r) { return r.changed; }).length;
+      var un = state.sq9.filter(function (r) { return r.unmatched; }).length;
+      sq9Status('خلص في ' + secs + ' ث — ' + ok.length + ' رمز، ' + fl + ' دورة جديدة' +
+        (un ? '، ' + un + ' رمز مش على OKX' : '') +
+        '، ' + state.requests + ' طلب لـ OKX' + (state.errors && !un ? '، ' + state.errors + ' فشل' : ''), 1);
+    } catch (e) {
+      sq9Status('حصل خطأ: ' + ((e && e.message) || e), 0);
+    } finally {
+      state.scanning = false;
+      $('#sq9ScanBtn').disabled = false;
+    }
+  }
+
+  // ------------------------------------------------------- SQ9 table panel
+  var sq9TableLoading = false;
+  function renderSq9Table() {
+    var box = $('#sq9TableList');
+    if (!box) return;
+    var entries = sq9Entries();
+    box.textContent = '';
+    if (!entries.length) {
+      box.appendChild(el('div', 'empty', 'مفيش جدول محفوظ. الزق جدول البيفوتس فوق واضغط «احفظ الجدول».'));
+      return;
+    }
+    var ready = state.insts.length && state.swapList.length;
+    if (!ready && !sq9TableLoading) {
+      sq9TableLoading = true;
+      (async function () {
+        try { await loadInstruments(false); await loadSwaps(false); } catch (e) { /* show what we have */ }
+        sq9TableLoading = false;
+        renderSq9Table();
+      })();
+    }
+    entries.forEach(function (e) {
+      var line = el('div', 'pv');
+      var l = el('div', 'pv-l');
+      l.appendChild(el('span', 'pv-sym', e.bad ? e.raw : e.sym));
+      if (!e.bad) {
+        var b = document.createElement('bdi');
+        b.textContent = fmtPx(e.anchor);
+        l.appendChild(b);
+        if (e.dir) l.appendChild(el('span', 'chip', e.dir === 'up' ? 'سلم فوق' : 'سلم تحت'));
+        if (e.scale) l.appendChild(el('span', 'chip', 'سكيل ' + e.scale));
+      }
+      line.appendChild(l);
+      var st = el('span', 'pv-st');
+      if (e.bad) { st.textContent = e.bad; st.className = 'pv-st bad'; }
+      else if (!ready) { st.textContent = '…'; }
+      else {
+        var inst = mapSq9Symbol(e.sym);
+        if (inst) { st.textContent = inst.instId; st.className = 'pv-st ok'; }
+        else { st.textContent = 'مش موجود على OKX'; st.className = 'pv-st bad'; }
+      }
+      line.appendChild(st);
+      box.appendChild(line);
+    });
+  }
+  // --------------------------------------------------------- SQ9 rendering
+  // Level tags are ASCII ("360 | cycle 45"), so they need their own LTR run
+  // inside an RTL line or the pipe jumps around.
+  function tagSpan(txt) {
+    var sp = el('span');
+    var b = document.createElement('bdi');
+    b.textContent = txt;
+    sp.appendChild(b);
+    return sp;
+  }
+
+  function nearestLevels(levels, close, count) {
+    var i = 0;
+    for (var j = 0; j < levels.length; j++) { if (levels[j].price >= close) i = j; }
+    var from = Math.max(0, i - count), to = Math.min(levels.length, i + count + 2);
+    return levels.slice(from, to);
+  }
+
+  function sq9RowEl(r) {
+    var row = el('article', 'row');
+    if (r.error) {
+      row.classList.add('err');
+      var t0 = el('div', 'top');
+      t0.appendChild(el('div', 'sym', r.sym));
+      row.appendChild(t0);
+      row.appendChild(el('div', 'meta', 'متخطى: ' + r.msg));
+      return row;
+    }
+
+    var openKey = 'sq9:' + r.instId;
+    if (state.open[openKey]) row.classList.add('open');
+    row.addEventListener('click', function () {
+      if (state.open[openKey]) delete state.open[openKey]; else state.open[openKey] = true;
+      row.classList.toggle('open');
+    });
+
+    var top = el('div', 'top');
+    var sym = el('div', 'sym', r.instId);
+    var chips = el('span', 'chips');
+    if (r.changed) chips.appendChild(el('span', 'chip ' + (r.travel === 'up' ? 'bull' : 'bear'),
+      r.travel === 'up' ? 'دورة جديدة ↑' : 'دورة جديدة ↓'));
+    if (r.kind === 'swap') chips.appendChild(el('span', 'chip', 'سواب'));
+    if (r.stock) chips.appendChild(el('span', 'chip', 'سهم'));
+    if (r.opposite) chips.appendChild(el('span', 'chip warn', 'سلم معاكس للسعر'));
+    sym.appendChild(chips);
+    top.appendChild(sym);
+
+    var sc = el('div', 'score');
+    sc.appendChild(el('b', null, String(r.cycle)));
+    sc.appendChild(el('span', null, 'دورة'));
+    top.appendChild(sc);
+    row.appendChild(top);
+
+    var mid = el('div', 'mid');
+    mid.appendChild(el('span', 'px', fmtPx(r.close)));
+    var cls = r.vsPivot > 0 ? 'up' : (r.vsPivot < 0 ? 'down' : 'flat');
+    mid.appendChild(el('span', 'chg ' + cls, (r.vsPivot >= 0 ? '+' : '') + r.vsPivot.toFixed(2) + '% من البيفوت'));
+    mid.appendChild(el('span', 'meta', 'فريم ' + state.sq9Bar + ' · بيفوت ' + fmtPx(r.pivot)));
+    row.appendChild(mid);
+
+    var m = el('div', 'metrics');
+
+    var c1 = el('div', 'm');
+    c1.appendChild(el('label', null, 'المستوى اللي اتكسر'));
+    c1.appendChild(el('b', r.crossedPx ? (r.travel === 'up' ? 'buy' : 'sell') : null, r.crossedPx ? fmtPx(r.crossedPx) : '—'));
+    c1.appendChild(tagSpan(r.crossedTag || 'مفيش تغيير دورة'));
+    m.appendChild(c1);
+
+    var c2 = el('div', 'm');
+    c2.appendChild(el('label', null, 'المسافة للمستوى الجاي'));
+    c2.appendChild(el('b', null, r.dist == null ? '—' : (r.dist >= 0 ? '+' : '') + r.dist.toFixed(2) + '%'));
+    c2.appendChild(tagSpan((r.nextTag || '') + (r.nextPx ? ' · ' + fmtPx(r.nextPx) : '')));
+    m.appendChild(c2);
+
+    var c3 = el('div', 'm');
+    c3.appendChild(el('label', null, 'الدورة الحالية'));
+    c3.appendChild(el('b', null, String(r.cycle)));
+    c3.appendChild(el('span', null, 'سكيل ' + r.scale + ' · ' + (r.dir === 'up' ? 'سلم فوق' : 'سلم تحت')));
+    m.appendChild(c3);
+
+    row.appendChild(m);
+
+    var d = el('div', 'detail');
+    d.appendChild(el('h4', null, 'أقرب مستويات في السلم (كارت / دياجونال)'));
+    var list = el('div', 'lv');
+    nearestLevels(r.levels, r.close, 3).forEach(function (lv) {
+      var line = el('div', 'lvline');
+      if (r.crossedPx && Math.abs(lv.price - r.crossedPx) < 1e-9) line.classList.add('hit');
+      var b = document.createElement('bdi');
+      b.textContent = fmtPx(lv.price);
+      line.appendChild(b);
+      line.appendChild(el('span', null, lv.tag));
+      list.appendChild(line);
+    });
+    d.appendChild(list);
+    d.appendChild(el('div', 'note',
+      'البيفوت اللي إنت دخّلته: ' + fmtPx(r.pivot) + ' · السكيل ' + r.scale +
+      '. المستويات محسوبة بنفس معادلة الشارت (sqrt space، كل 180° = 1.0).'));
+    row.appendChild(d);
+    return row;
+  }
+
+  function renderSq9() {
+    var box = $('#sq9Rows');
+    if (!box) return;
+    var sum = $('#sq9Summary');
+    var rows = state.sq9.slice();
+    var ok = rows.filter(function (r) { return !r.error; });
+    var flagged = ok.filter(function (r) { return r.changed; });
+
+    if (sum) {
+      sum.textContent = '';
+      if (ok.length) {
+        function item(label, value) {
+          var d = el('div');
+          d.appendChild(document.createTextNode(label + ' '));
+          d.appendChild(el('b', null, value));
+          return d;
+        }
+        sum.appendChild(item('اتمسح', ok.length + ' رمز'));
+        sum.appendChild(item('دورة جديدة', String(flagged.length)));
+        sum.appendChild(item('فريم', state.sq9Bar));
+        sum.appendChild(item('آخر تحديث', new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })));
+      }
+    }
+
+    box.textContent = '';
+    if (!rows.length) {
+      box.appendChild(el('div', 'empty', state.scanning ? 'بتمسح…' : 'مفيش نتايج لسه. ضيف بيفوت واضغط «ابدأ سكان SQ9».'));
+      return;
+    }
+
+    var sorted = ok.slice().sort(function (a, b) {
+      if (a.changed !== b.changed) return a.changed ? -1 : 1;
+      if (a.changed && b.changed) return Math.abs(a.dist || 0) - Math.abs(b.dist || 0);
+      return Math.abs(a.dist || 0) - Math.abs(b.dist || 0);
+    });
+    var frag = document.createDocumentFragment();
+    sorted.concat(rows.filter(function (r) { return r.error; })).forEach(function (r) { frag.appendChild(sq9RowEl(r)); });
+    box.appendChild(frag);
+  }
+
+  function setMode(m) {
+    state.mode = m === 'sq9' ? 'sq9' : 'liq';
+    var liq = state.mode === 'liq';
+    ['#liqMode', '#liqResults'].forEach(function (s) { var e = $(s); if (e) e.style.display = liq ? '' : 'none'; });
+    ['#sq9Mode', '#sq9Results'].forEach(function (s) { var e = $(s); if (e) e.style.display = liq ? 'none' : ''; });
+    if (!liq) renderSq9Table();
+    render();
   }
 
   // ------------------------------------------------------------------ theme
@@ -890,6 +1352,49 @@
     $('#minVol').addEventListener('change', function (e) { state.minVol = Number(e.target.value); });
     $('#manualInput').addEventListener('input', function (e) { state.manual = e.target.value; });
 
+    seg('#mode', 'mode', null);
+    document.querySelectorAll('#mode button').forEach(function (b) {
+      b.addEventListener('click', function () { setMode(b.getAttribute('data-v')); });
+    });
+    seg('#sq9Bar', 'sq9Bar', null);
+    document.querySelectorAll('#sq9Bar button').forEach(function (b) {
+      b.addEventListener('click', function () { state.sq9Bar = b.getAttribute('data-v'); sq9SaveCfg(); renderSq9(); });
+    });
+
+    var scaleIn = $('#sq9Scale');
+    if (scaleIn) {
+      scaleIn.value = String(state.sq9Scale);
+      scaleIn.addEventListener('change', function () {
+        var v = Number(scaleIn.value);
+        state.sq9Scale = v > 0 ? v : 1;
+        if (!(v > 0)) scaleIn.value = '1';
+        sq9SaveCfg();
+      });
+    }
+
+    var saveBtn = $('#sq9TableSave');
+    if (saveBtn) {
+      saveBtn.addEventListener('click', function () {
+        state.sq9Table = $('#sq9Table').value;
+        writeJson(SQ9_TABLE_KEY, state.sq9Table);
+        renderSq9Table();
+        var entries = sq9Entries().filter(function (e) { return !e.bad; });
+        var bad = sq9Entries().length - entries.length;
+        var un = 0;
+        if (state.insts.length || state.swapList.length) {
+          un = entries.filter(function (e) { return !mapSq9Symbol(e.sym); }).length;
+        }
+        sq9Status('اتحفظ الجدول: ' + entries.length + ' سطر' + (bad ? '، ' + bad + ' سطر مش مفهوم' : '') +
+          (un ? '، ' + un + ' رمز مش على OKX' : '') + '. اضغط «ابدأ سكان SQ9».', 0);
+      });
+    }
+
+    var tbl = $('#sq9Table');
+    if (tbl) tbl.value = state.sq9Table || '';
+
+    var sq9Btn = $('#sq9ScanBtn');
+    if (sq9Btn) sq9Btn.addEventListener('click', function () { scanSq9(); });
+
     $('#copyBtn').addEventListener('click', function () { copySymbols(); });
     $('#scanBtn').addEventListener('click', function () { scan(); });
     $('#stopBtn').addEventListener('click', function () { state.stop = true; setStatus('بوقف بعد اللي في إيده…', state.done / (state.total || 1)); });
@@ -898,6 +1403,9 @@
   document.addEventListener('DOMContentLoaded', function () {
     initTheme();
     initControls();
+    renderSq9Table();
+    renderSq9();
+    loadInstruments(false).then(function () { renderSq9Table(); }).catch(function () {});
     // warm the instrument list so the first scan is fast
     loadInstruments(false).catch(function () {});
   });
