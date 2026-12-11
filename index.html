@@ -148,6 +148,41 @@
   footer{color:var(--tx3);font-size:11px;text-align:center;margin-top:18px;line-height:1.7}
   footer a{color:var(--tx2)}
   .empty{text-align:center;color:var(--tx2);padding:28px 10px;font-size:13px}
+
+  /* SQ9 */
+  .pivpanel{margin-top:10px}
+  .pivform{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:8px 0}
+  .pivform input[type=text]{min-width:110px}
+  .pivform input#sq9Px{flex:0 0 110px}
+  .pivform button{
+    background:var(--acc);color:#fff;border:0;border-radius:9px;padding:8px 12px;
+    font:inherit;font-size:13px;font-weight:600;cursor:pointer;flex:0 0 auto
+  }
+  .pivlist{margin-top:4px}
+  .pv{display:flex;align-items:center;gap:8px;justify-content:space-between;
+      border-bottom:1px dashed var(--line);padding:5px 0;font-size:12.5px}
+  .pv-l{display:flex;align-items:baseline;gap:8px;min-width:0}
+  .pv-sym{direction:ltr;font-weight:600;letter-spacing:.2px}
+  .pv-l bdi{color:var(--tx2);font-variant-numeric:tabular-nums}
+  .pv-acts{display:flex;gap:4px;flex:0 0 auto}
+  .pv-acts button{
+    background:transparent;color:var(--tx2);border:1px solid var(--line);border-radius:7px;
+    padding:3px 7px;font:inherit;font-size:11px;cursor:pointer
+  }
+  .pv-acts button.del{color:var(--sell)}
+  textarea#sq9Table{
+    width:100%;min-height:118px;background:var(--card2);color:var(--tx);border:1px solid var(--line);
+    border-radius:9px;padding:8px;font:inherit;font-size:12.5px;direction:ltr;text-align:left;margin-top:6px;
+    white-space:pre;overflow:auto
+  }
+  .pv-st{flex:0 0 auto;font-size:10.5px;direction:ltr;color:var(--tx3);max-width:44%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pv-st.ok{color:var(--tx2)}
+  .pv-st.bad{color:var(--warn)}
+  .lv{display:flex;flex-direction:column;gap:2px;direction:ltr;text-align:left;font-size:12px}
+  .lvline{display:flex;justify-content:space-between;gap:10px;padding:2px 4px;border-radius:5px}
+  .lvline span{color:var(--tx3);font-size:11px}
+  .lvline.hit{background:rgba(245,158,11,.15);box-shadow:inset 0 0 0 1px rgba(245,158,11,.35)}
+  .lvline.hit span{color:var(--warn)}
   @media (max-width:420px){
     .metrics{grid-template-columns:1fr 1fr}
     .m:last-child{grid-column:1 / -1}
@@ -170,6 +205,15 @@
 
 <div class="wrap">
   <section class="controls">
+    <div class="ctl">
+      <label>الوضع</label>
+      <div class="seg" id="mode">
+        <button data-v="liq" aria-pressed="true">السيولة والضغط</button>
+        <button data-v="sq9" aria-pressed="false">SQ9 — الدورات</button>
+      </div>
+    </div>
+
+    <div id="liqMode">
     <div class="ctl">
       <label>الأدوات</label>
       <div class="seg" id="universe">
@@ -214,14 +258,69 @@
       <div class="status" id="status">جاهز. اضغط ابدأ السكان.</div>
     </div>
     <div class="bar"><i id="progress"></i></div>
+    </div><!-- /liqMode -->
+
+    <div id="sq9Mode" style="display:none">
+      <div class="ctl">
+        <label>الفريم</label>
+        <div class="seg" id="sq9Bar">
+          <button data-v="5m" aria-pressed="true">5 د</button>
+          <button data-v="15m" aria-pressed="false">15 د</button>
+          <button data-v="1H" aria-pressed="false">1 س</button>
+          <button data-v="4H" aria-pressed="false">4 س</button>
+          <button data-v="1D" aria-pressed="false">يوم</button>
+        </div>
+        <label style="min-width:auto;margin-inline-start:6px">سكيل افتراضي</label>
+        <input type="text" id="sq9Scale" value="1" inputmode="decimal" style="flex:0 0 64px;min-width:0">
+      </div>
+
+      <div class="go">
+        <button class="primary" id="sq9ScanBtn">ابدأ سكان SQ9</button>
+        <div class="status" id="sq9Status">ضيف بيفوت لكل رمز، وبعدها اضغط السكان.</div>
+      </div>
+      <div class="bar"><i id="sq9Progress"></i></div>
+
+      <details class="help pivpanel" open>
+        <summary>البيفوتس (سعر واحد لكل رمز — محفوظ على جهازك)</summary>
+        <div>
+          <p>البيفوت (الأنكور) هو نقطة الصفر في مربع التسعة. بيجي من جدولك، بيتحفظ مرة واحدة ويفضل زي ما هو: مش بيتحدث ومش بينتهي، حتى لو السعر بعد عنه دورات كتير. الرمز اللي ملهوش سطر في الجدول مش بيدخل السكان أصلاً، ومفيش تخمين.</p>
+          <p>الجدول هو اللي بيتحفظ — بيتلزق زي ما هو من مؤشر الباين، سطر لكل رمز: الرمز، الأنكور، وبعدهم الاتجاه (up / down) لو موجود، وبعدهم السكيل لو موجود. مفيش أي تحديث تلقائي: لو عايز تغيّر أنكور، الزق الجدول تاني.</p>
+          <textarea id="sq9Table" spellcheck="false" placeholder="btcusdtswap,93000&#10;ethusdtswap,3100,up&#10;sndkusdtswap,42.5,up,1&#10;solusdtswap,150,down"></textarea>
+          <div class="pivform">
+            <button type="button" id="sq9TableSave">احفظ الجدول</button>
+            <span class="meta" style="font-size:11px;color:var(--tx3)">الرمز اللي مش موجود على OKX بيتخطى وبيتكتب هنا إنه مش موجود.</span>
+          </div>
+          <div class="pivlist" id="sq9TableList"></div>
+        </div>
+      </details>
+    </div><!-- /sq9Mode -->
   </section>
 
+  <div id="liqResults">
   <section class="summary" id="summary"></section>
   <div class="copyrow" id="copyRow" style="display:none">
     <button id="copyBtn" type="button">⧉ انسخ الرموز</button>
     <span class="hint" id="copyHint">قايمة السواب بترتيب النتيجة — والسبوت للأدوات اللي ملهاش سواب</span>
   </div>
   <section id="rows"><div class="empty">مفيش نتايج لسه. اضغط «ابدأ السكان».</div></section>
+  </div><!-- /liqResults -->
+
+  <div id="sq9Results" style="display:none">
+    <section class="summary" id="sq9Summary"></section>
+    <section id="sq9Rows"><div class="empty">مفيش نتايج لسه. ضيف بيفوت واضغط «ابدأ سكان SQ9».</div></section>
+
+    <details class="help">
+      <summary>إزاي تقرا صف SQ9؟ (اضغط)</summary>
+      <div>
+        <p><b>البيفوت:</b> نقطة الصفر اللي إنت دخّلتها. المستويات كلها بتتحسب منها في مساحة الجذر التربيعي: كل 180° بتزود 1.0 على جذر السعر، والدورة الكاملة (360°) = 2.0.</p>
+        <p><b>الدورة:</b> رقم الدورة اللي السعر واقف فيها دلوقتي، محسوب من البيفوت — نفس الرقم اللي بيعرضه بانل جان في الشارت. السلم بيتحسب على إغلاق آخر شمعة على نفس الفريم، زي الشارت بالظبط.</p>
+        <p><b>دورة جديدة ↑ / ↓:</b> بيظهر لما رقم الدورة يتغير عن السكان اللي قبله لنفس الرمز ونفس الفريم. ↑ يعني السعر طلع دورة جديدة (فوق)، ↓ يعني نزل دورة جديدة (تحت).</p>
+        <p><b>المستوى اللي اتكسر:</b> خط الـ 360° اللي السعر عداه وقت ما دخل الدورة الجديدة، بالسعر مش بالدرجات.</p>
+        <p><b>المسافة للمستوى الجاي:</b> النسبة من السعر الحالي لأقرب خط 360° في اتجاه الحركة. لو السعر راجع ناحية البيفوت، المستوى الجاي هو البيفوت نفسه.</p>
+        <p><b>خلي بالك:</b> دوران السعر جوه نفس الدورة مش إشارة. الإشارة هي تغيير رقم الدورة. وكل الأرقام محسوبة من بيانات OKX العامة، مش توصية.</p>
+      </div>
+    </details>
+  </div><!-- /sq9Results -->
 
   <details class="help">
     <summary>إزاي تقرا الصف؟ (اضغط)</summary>
@@ -244,6 +343,6 @@
   </footer>
 </div>
 
-<script src="./app.js?v=4"></script>
+<script src="./app.js?v=5"></script>
 </body>
 </html>
